@@ -16,7 +16,7 @@ El ecosistema se divide en dos grandes bloques gestionados por un único punto d
 
 Se implementó un flujo de empaquetado y despliegue continuo utilizando **Amazon ECR** como registro de imágenes.
 
-> El código de la API con **RDS** (HU 1-6) está en la rama `feature/hu-03/desplegar-api` de `person-deploy`. Desde la HU 8, `main` contiene la versión con **DynamoDB** que también corre en Lambda.
+> El código de la API con **RDS** (HU 1-6) está en el tag [`v1.0`](https://github.com/AlessandroDani/person-deploy/tree/v1.0) de `person-deploy`. Desde la HU 8, `main` contiene la versión con **DynamoDB** que también corre en Lambda.
 
 ### Dockerización
 ```dockerfile
