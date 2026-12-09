@@ -16,13 +16,18 @@ El ecosistema se divide en dos grandes bloques gestionados por un único punto d
 
 Se implementó un flujo de empaquetado y despliegue continuo utilizando **Amazon ECR** como registro de imágenes.
 
+> El código de la API con **RDS** (HU 1-6) está en la rama `feature/hu-03/desplegar-api` de `person-deploy`. Desde la HU 8, `main` contiene la versión con **DynamoDB** que también corre en Lambda.
+
 ### Dockerización
 ```dockerfile
-FROM public.ecr.aws/docker/library/openjdk:17-jdk-slim
-# Copia del artefacto generado por Gradle
-COPY build/libs/deploy-0.0.1-SNAPSHOT.jar app.jar
+FROM public.ecr.aws/docker/library/eclipse-temurin:17-jre
+WORKDIR /app
+RUN useradd --system --uid 1001 app
+# Jar generado por bootJar (./gradlew bootJar)
+COPY build/libs/person-api.jar app.jar
+USER app
 EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
 ```
 ### 🚀 Procedimiento de Despliegue (ECS)
 Estos son los comandos manuales para actualizar el microservicio en ECR:
@@ -39,21 +44,23 @@ docker build -t pragma-api-alessandro .
 
 3. **Tagging:** Etiqueta la imagen para vincularla al repositorio remoto.
 ```bash
-docker tag pragma-api-alessandro:latest [ACCOUNT_ID][.dkr.ecr.us-east-2.amazonaws.com/pragma-api-alessandro:latest](https://.dkr.ecr.us-east-2.amazonaws.com/pragma-api-alessandro:latest)
+docker tag pragma-api-alessandro:latest [ACCOUNT_ID].dkr.ecr.us-east-2.amazonaws.com/pragma-api-alessandro:latest
 ```
 
 4. **Push:** Sube la imagen a Amazon ECR.
-```
-docker push [ACCOUNT_ID][.dkr.ecr.us-east-2.amazonaws.com/pragma-api-alessandro:
+```bash
+docker push [ACCOUNT_ID].dkr.ecr.us-east-2.amazonaws.com/pragma-api-alessandro:latest
 ```
 
 ## ⚡ 2. Ecosistema Serverless (Poliglotismo)
 
 Implementación de una arquitectura **Serverless Políglota** utilizando el **Serverless Framework** (IaC) para la orquestación.
 
-- **Node.js 20:** Endpoints ligeros para operaciones GET y POST.
-- **Java 17 (Spring Boot 3):** Endpoints robustos para PUT y DELETE, utilizando el adaptador `aws-serverless-java-container`.
-- **Persistencia NoSQL:** Aprovisionamiento de **DynamoDB** con escalado automático (**Pay-Per-Request**).
+- **4 lambdas, una por endpoint, detrás de un solo API Gateway:**
+  - **Node.js 22:** `getUsers` (GET) y `postUsers` (POST).
+  - **Java 17 (Spring Boot 3):** `updateUser` (PUT) y `deleteUser` (DELETE), con el adaptador `aws-serverless-java-container`. Comparten el mismo jar.
+- **Persistencia NoSQL:** Aprovisionamiento de **DynamoDB** con escalado automático (**Pay-Per-Request**). El PUT usa `UpdateItem` con la condición `attribute_exists(id)` (404 si no existe) y el DELETE responde 404 si no había nada que borrar.
+- **Mínimo privilegio:** cada lambda tiene su propio rol IAM con solo las acciones que necesita sobre el ARN exacto de la tabla, la cola o el tema. La tabla solo es accesible desde las 4 lambdas del CRUD; solo `postUsers` puede escribir en la cola y solo `emailWorker` puede publicar en el tema.
 
 ## 🔐 3. Seguridad y Gestión de Configuración
 
@@ -77,6 +84,7 @@ Se eliminaron todas las credenciales del código fuente:
 
 - **Amazon SQS:** Cola para desacoplar el registro de usuarios. Garantiza que el sistema responda rápido aunque el proceso de notificación sea lento.
 - **Amazon SNS:** Sistema Pub/Sub que dispara el envío de correos electrónicos al procesar mensajes de la cola SQS.
+- **Fallos:** el worker reporta solo los mensajes que fallaron (`ReportBatchItemFailures`), así no se reenvían correos ya enviados. Tras 5 intentos el mensaje pasa a una **DLQ**. Si no se puede encolar el correo, `postUsers` revierte el registro del usuario.
 
 ### Monitoreo (CloudWatch)
 
@@ -92,6 +100,13 @@ Desarrollo de templates en **YAML** puro para demostrar el dominio de funciones 
 - **`!Sub`**: Construcción de cadenas dinámicas para garantizar portabilidad entre regiones (`arn:aws:apigateway:${AWS::Region}:...`).
 ### 🚀 Comandos Adicionales
 
-- **Compilar Java (Fat JAR):** `./gradlew clean shadowJar`
+- **Compilar Java (Fat JAR para Lambda):** `./gradlew clean test shadowJar` (en `person-deploy`)
+- **Tests de las lambdas de Node:** `npm test` (en `person-serverless`)
 - **Desplegar Stack Serverless:** `npx serverless deploy`
 - **Eliminar Stack Serverless:** `npx serverless remove`
+- **Desplegar con CloudFormation puro:** subir `bucket.zip` (Node) y `final-build-v1.jar` (Java) a un bucket S3 y luego:
+  ```bash
+  aws cloudformation deploy --template-file template.yaml --stack-name users-cf \
+    --capabilities CAPABILITY_IAM \
+    --parameter-overrides NotificationEmail=<correo> ArtifactsBucket=<bucket>
+  ```
